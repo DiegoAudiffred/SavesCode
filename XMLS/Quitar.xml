@@ -1,0 +1,65 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Expediente xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns="http://www.cnbv.gob.mx">
+  <Cnbv_NumeroOficio>214-4/29854843/2025      </Cnbv_NumeroOficio>
+  <Cnbv_NumeroExpediente>E/IN1-2510-019105-DHE    </Cnbv_NumeroExpediente>
+  <Cnbv_SolicitudSiara>FEMDOFEIDCS/2025/000054</Cnbv_SolicitudSiara>
+  <Cnbv_Folio>203053</Cnbv_Folio>
+  <Cnbv_OficioYear>2025</Cnbv_OficioYear>
+  <Cnbv_AreaClave>4</Cnbv_AreaClave>
+  <Cnbv_AreaDescripcion>Operaciones Ilícitas</Cnbv_AreaDescripcion>
+  <Cnbv_FechaPublicacion>2025-10-16</Cnbv_FechaPublicacion>
+  <Cnbv_DiasPlazo>5</Cnbv_DiasPlazo>
+  <AutoridadNombre>FISCALIA ESPECIALIZADA EN MATERIA DE DELINCUENCIA ORGANIZADA</AutoridadNombre>
+  <AutoridadEspecificaNombre>FISCALIA ESPECIAL EN INVESTIGACION DE DELITOS CONTRA LA SALUD</AutoridadEspecificaNombre>
+  <NombreSolicitante xsi:nil="true" />
+  <Referencia>FED/FEMDO/FEIDCS-COL/0000659/2025</Referencia>
+  <Referencia1>FGR/FEMDO/FEIDCS/CGC/1949/2025</Referencia1>
+  <Referencia2 />
+  <TieneAseguramiento>false</TieneAseguramiento>
+  <SolicitudPartes>
+    <ParteId>1</ParteId>
+    <Caracter>Imputado</Caracter>
+    <Persona>Fisica</Persona>
+    <Paterno>PARRA</Paterno>
+    <Materno>PEREZ</Materno>
+    <Nombre>LEOBARDO ALONSO</Nombre>
+    <Rfc>             </Rfc>
+  </SolicitudPartes>
+  <SolicitudPartes>
+    <ParteId>2</ParteId>
+    <Caracter>Imputado</Caracter>
+    <Persona>Fisica</Persona>
+    <Paterno>JAVALERA</Paterno>
+    <Materno>CEBALLOS</Materno>
+    <Nombre>JOSE ADAN</Nombre>
+    <Rfc>             </Rfc>
+  </SolicitudPartes>
+  <SolicitudEspecifica>
+    <SolicitudEspecificaId>1</SolicitudEspecificaId>
+    <InstruccionesCuentasPorConocer>Hola, me gustaria que me lo bannees</InstruccionesCuentasPorConocer>
+    <PersonasSolicitud>
+      <PersonaId>1</PersonaId>
+      <Caracter>Imputado</Caracter>
+      <Persona>Fisica</Persona>
+      <Paterno>PARRA</Paterno>
+      <Materno>PEREZ</Materno>
+      <Nombre>LEOBARDO ALONSO</Nombre>
+      <Rfc>SE DESCONOCE SEXO</Rfc>
+      <Relacion />
+      <Domicilio />
+      <Complementarios>PAPL830118HSLRRB07</Complementarios>
+    </PersonasSolicitud>
+    <PersonasSolicitud>
+      <PersonaId>2</PersonaId>
+      <Caracter>Imputado</Caracter>
+      <Persona>Fisica</Persona>
+      <Paterno>JAVALERA</Paterno>
+      <Materno>CEBALLOS</Materno>
+      <Nombre>JOSE ADAN SEXO</Nombre>
+      <Rfc>SE DESCONOCE</Rfc>
+      <Relacion />
+      <Domicilio />
+      <Complementarios>JACA971217HCHVBD07</Complementarios>
+    </PersonasSolicitud>
+  </SolicitudEspecifica>
+</Expediente>

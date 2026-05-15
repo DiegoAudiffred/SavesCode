@@ -1,0 +1,440 @@
+import os
+import csv
+import unicodedata
+import joblib
+import xml.etree.ElementTree as ET
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+# Cargar modelo y vectorizador (si los usas)
+def resource_path(relative_path):
+    """Obtiene la ruta absoluta al recurso, para que funcione con PyInstaller."""
+    try:
+        # PyInstaller crea una carpeta temporal y guarda el path en _MEIPASS
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.abspath(".")
+
+    return os.path.join(base_path, relative_path)
+
+# Cargar modelo y vectorizador
+clf = joblib.load(resource_path("modelo_accion.pkl"))
+vectorizer = joblib.load(resource_path("vectorizador_tfidf.pkl"))
+
+#clf = joblib.load("modelo_accion.pkl")
+#vectorizer = joblib.load("vectorizador_tfidf.pkl")
+
+ns = {'ns': 'http://www.cnbv.gob.mx'}
+
+import re
+from datetime import datetime
+
+def extraer_fecha_curp_complementarios(texto):
+    """
+    Extrae fecha de nacimiento y CURP de un nodo Complementarios.
+    Devuelve (fecha_nac, curp) como strings.
+    """
+    if not texto or not texto.strip():
+        return "", ""
+
+    s = texto.strip()
+
+    # Extraer CURP (18 caracteres)
+    curp_match = re.search(r'\b([A-ZÑ]{4}\d{6}[HM][A-Z]{5}\d{2})\b', s, re.I)
+    curp = curp_match.group(1).upper() if curp_match else ""
+
+    # Extraer fecha dd/mm/yyyy o dd-mm-yyyy
+    fecha_nac = ""
+    fecha_match = re.search(r'(\d{2}[\/\-]\d{2}[\/\-]\d{4})', s)
+    if fecha_match:
+        try:
+            dt = datetime.strptime(fecha_match.group(1).replace('-', '/'), '%d/%m/%Y')
+            fecha_nac = dt.strftime('%d/%m/%Y')
+        except:
+            pass
+    else:
+        # Intentar extraer del RFC tipo ROLG990715
+        rfc_match = re.search(r'\b[A-ZÑ]{3,4}(\d{6})\b', s, re.I)
+        if rfc_match:
+            yymmdd = rfc_match.group(1)
+            yy = int(yymmdd[:2])
+            mm = int(yymmdd[2:4])
+            dd = int(yymmdd[4:6])
+            year = 1900 + yy if yy > datetime.now().year % 100 else 2000 + yy
+            try:
+                dt = datetime(year, mm, dd)
+                fecha_nac = dt.strftime('%d/%m/%Y')
+            except:
+                pass
+
+    return fecha_nac, curp
+
+
+def _norm(text):
+    if not text:
+        return ""
+    # strip, colapsar espacios interiores y pasar a mayúsculas
+    return " ".join(text.split()).upper()
+
+def _prefer_non_empty(a, b):
+    return a if a and str(a).strip() else b
+def procesar_xml(ruta_xml, modelo=None, vectorizador=None, keep_placeholders=False):
+    """
+    Procesa un XML y devuelve lista de filas.
+    - Solo toma PersonasSolicitud que estén dentro de cada <SolicitudEspecifica>.
+    - Dedupe: CURP > RFC > (NOMBRE + FechaNacimiento).
+    - Extrae CURP desde <Curp> o desde <Complementarios>.
+    - Imprime por consola cada persona procesada (debug).
+    """
+    try:
+        tree = ET.parse(ruta_xml)
+        root = tree.getroot()
+
+        # Datos generales
+        acuerdo = root.find(".//ns:Cnbv_Acuerdo", ns)
+        acuerdo_val = acuerdo.text.strip() if acuerdo is not None and acuerdo.text else ""
+
+        oficio_uif = root.find(".//ns:Uif_NumeroOficio", ns)
+        oficio_uif_val = oficio_uif.text.strip() if oficio_uif is not None and oficio_uif.text else ""
+
+        oficio_cnbv = root.find(".//ns:Cnbv_NumeroOficio", ns)
+        oficio_cnbv_val = oficio_cnbv.text.strip() if oficio_cnbv is not None and oficio_cnbv.text else ""
+
+        expediente_cnbv = root.find(".//ns:Cnbv_NumeroExpediente", ns)
+        expediente_cnbv_val = expediente_cnbv.text.strip() if expediente_cnbv is not None and expediente_cnbv.text else ""
+
+        oficio_siara = root.find(".//ns:Cnbv_SolicitudSiara", ns)
+        oficio_siara_val = oficio_siara.text.strip() if oficio_siara is not None and oficio_siara.text else ""
+
+        anio_lpb = root.find(".//ns:Cnbv_OficioYear", ns)
+        anio_lpb_val = anio_lpb.text.strip() if anio_lpb is not None and anio_lpb.text else ""
+
+        fecha_pub = root.find(".//ns:Cnbv_FechaPublicacion", ns)
+        fecha_pub_val = fecha_pub.text.strip() if fecha_pub is not None and fecha_pub.text else ""
+
+        # Tipo acción (si tienes modelo)
+        instruccion = root.find(".//ns:InstruccionesCuentasPorConocer", ns)
+        texto_instruccion = instruccion.text.strip() if instruccion is not None and instruccion.text else ""
+        tipo_accion = ""
+        if texto_instruccion and modelo is not None and vectorizador is not None:
+            try:
+                X_vec = vectorizador.transform([texto_instruccion])
+                tipo_accion = modelo.predict(X_vec)[0]
+            except Exception:
+                tipo_accion = ""
+
+        # Recolectar únicamente PersonasSolicitud dentro de cada SolicitudEspecifica
+        elementos_persona = []
+        for sec in root.findall(".//ns:SolicitudEspecifica", ns):
+            sec_id = sec.findtext("ns:SolicitudEspecificaId", default="", namespaces=ns)
+            for p in sec.findall("ns:PersonasSolicitud", ns):
+                # almacenamos referencia a la sección para debug/seguimiento
+                elementos_persona.append((sec_id, p))
+
+        PLACEHOLDERS = {
+            "", "SIN DATO", "SINDATO", "S/D", "SD", "N/D", "ND", "N APLICA", "N/A",
+            "-", "QUIEN", "NO DISPONIBLE", "NO APLICA", "RESPONSABLE", "RESULTE"
+        }
+
+        def _key_norm(s):
+            if not s:
+                return ""
+            s2 = " ".join(s.split()).upper()
+            s2 = unicodedata.normalize("NFKD", s2)
+            s2 = "".join(ch for ch in s2 if not unicodedata.combining(ch))
+            return s2
+
+        def is_placeholder(s):
+            if not s:
+                return True
+            return _key_norm(s) in PLACEHOLDERS
+
+        def valid_curp(c):
+            if not c:
+                return False
+            c = c.strip().upper()
+            return bool(re.match(r'^[A-ZÑ]{4}\d{6}[HM][A-Z]{5}\d{2}$', c))
+
+        mapa = {}
+        unk_counter = 0
+
+        # DEBUG: contar cuántas personas debería procesar
+        print(f"[debug] procesar_xml: encontradas {len(elementos_persona)} PersonasSolicitud en SolicitudEspecifica")
+
+        for sec_id, persona in elementos_persona:
+            # helper para leer y limpiar texto usando findtext con namespaces (más robusto)
+            def txt_local(tag):
+                # tag con prefijo 'ns:' (ej: 'ns:Nombre')
+                val = persona.findtext(tag, default="", namespaces=ns)
+                return val.strip() if val and val.strip() else ""
+
+            persona_id = txt_local("ns:PersonaId") or persona.findtext("PersonaId") or ""
+            nombre_raw = txt_local("ns:Nombre")
+            paterno_raw = txt_local("ns:Paterno")
+            materno_raw = txt_local("ns:Materno")
+
+            # RFC
+            rfc_raw = txt_local("ns:Rfc")
+            rfc_norm = _key_norm(rfc_raw)
+            if rfc_norm == "SIN DATO":
+                rfc_raw = "SIN DATO"
+                rfc_norm = ""
+
+            # CURP: primero tag Curp/CURP
+            curp_raw = ""
+            # buscar Curp con y sin namespace por si acaso
+            cnode = persona.find("ns:Curp", ns) or persona.find("ns:CURP", ns) or persona.find("Curp") or persona.find("CURP")
+            if cnode is not None and cnode.text and cnode.text.strip():
+                curp_raw = cnode.text.strip()
+
+            # Complementarios (puede contener CURP o fecha)
+            complementarios_text = txt_local("ns:Complementarios")
+            if not complementarios_text:
+                # intentar sin namespace
+                complementarios_text = persona.findtext("Complementarios", default="") or ""
+                complementarios_text = complementarios_text.strip()
+
+            fecha_nac_compl, curp_compl = extraer_fecha_curp_complementarios(complementarios_text)
+
+            # si no había curp directo, tomar el extraído
+            if not curp_raw and curp_compl:
+                curp_raw = curp_compl
+
+            # Fecha nacimiento: prioridad campo directo > complementarios
+            fecha_nac_raw = txt_local("ns:FechaNacimiento")
+            if not fecha_nac_raw:
+                # intentar sin namespace
+                fecha_nac_raw = persona.findtext("FechaNacimiento", default="") or ""
+                fecha_nac_raw = fecha_nac_raw.strip()
+            fecha_nac_raw = _prefer_non_empty(fecha_nac_raw, fecha_nac_compl)
+
+            curp_raw = curp_raw or ""
+            curp_norm = curp_raw.strip().upper()
+
+            nombre_completo = " ".join([x for x in [nombre_raw.strip(), paterno_raw.strip(), materno_raw.strip()] if x]).strip()
+
+            # DEBUG: imprimir lo que se extrajo de esta persona
+            print(f"[debug] sec={sec_id} personaId={persona_id} nombre='{nombre_completo}' rfc='{rfc_raw}' curp='{curp_raw}' fecha_nac='{fecha_nac_raw}'")
+
+            # Si no queremos placeholders y el registro no aporta nada útil, saltar
+            if not keep_placeholders:
+                rfc_check = rfc_raw if rfc_raw else ""
+                curp_check = curp_raw if curp_raw else ""
+                if is_placeholder(nombre_completo) and is_placeholder(rfc_check) and is_placeholder(curp_check):
+                    print(f"[debug] saltando personaId={persona_id} por placeholders")
+                    continue
+
+            # Determinar clave
+            if valid_curp(curp_norm):
+                clave = ("CURP", curp_norm)
+            elif rfc_norm and not is_placeholder(rfc_norm):
+                clave = ("RFC", _key_norm(rfc_norm))
+            elif not is_placeholder(nombre_completo):
+                clave = ("NAME", _key_norm(nombre_raw), _key_norm(paterno_raw), _key_norm(materno_raw), fecha_nac_raw or "")
+            else:
+                clave = ("UNK", unk_counter)
+                unk_counter += 1
+
+            fila = [
+                nombre_completo,
+                fecha_nac_raw,
+                rfc_raw,
+                curp_raw,
+                fecha_pub_val,
+                acuerdo_val,
+                oficio_uif_val,
+                oficio_cnbv_val,
+                oficio_siara_val,
+                anio_lpb_val,
+                tipo_accion,
+                expediente_cnbv_val
+            ]
+
+            # Fusionar si ya existe
+            if clave in mapa:
+                existente = mapa[clave]
+                for i in range(len(fila)):
+                    existente[i] = _prefer_non_empty(fila[i], existente[i])
+                print(f"[debug] fusionando clave={clave}")
+            else:
+                mapa[clave] = fila
+                print(f"[debug] agregado clave={clave}")
+
+        resultado = list(mapa.values())
+        print(f"[debug] procesar_xml: resultado final con {len(resultado)} filas")
+        return resultado
+
+    except Exception as e:
+        print(f"[error] procesar_xml: {e}")
+        return [[f"Error: {str(e)}"] * 12]
+
+# --- Funciones de la interfaz (inserción inteligente) ---
+def cargar_archivos():
+    rutas = filedialog.askopenfilenames(
+        title="Selecciona archivos XML",
+        filetypes=[("Archivos XML", "*.xml")]
+    )
+    if not rutas:
+        return
+
+    # limpiar treeview antes de cargar (evita mezclar con runs previas o con SolicitudPartes)
+    for i in treeview.get_children():
+        treeview.delete(i)
+
+    for ruta in rutas:
+        filas = procesar_xml(ruta, clf, vectorizer)
+        for fila in filas:
+            insertar_o_fusionar_fila_en_treeview(fila)
+
+def insertar_o_fusionar_fila_en_treeview(fila):
+
+    nombre_in, fecha_nac_in, rfc_in, curp_in, fecha_pub_in, acuerdo_in, oficio_uif_in, oficio_cnbv_in, oficio_siara_in, anio_in, tipo_acc_in, expediente_in = fila
+
+    rfc_norm = _norm(rfc_in)
+    nombre_parts = nombre_in.split()
+    # extraer paterno/materno aproximados desde nombre completo cuando sea posible no siempre es perfecto
+    # para búsqueda exacta usamos normalización de nombre completo
+    nombre_norm = _norm(nombre_in)
+
+    # buscar por RFC primero
+    for row_id in treeview.get_children():
+        vals = treeview.item(row_id)["values"]
+        rfc_exist = vals[2] if len(vals) > 2 else ""
+        if rfc_norm and _norm(rfc_exist) == rfc_norm:
+            # ya existe por RFC -> no insertar
+            return
+
+    # buscar por nombre completo (normalizado)
+    for row_id in treeview.get_children():
+        vals = treeview.item(row_id)["values"]
+        nombre_exist = vals[0] if len(vals) > 0 else ""
+        if _norm(nombre_exist) == nombre_norm:
+            # existe por nombre
+            rfc_exist = vals[2] if len(vals) > 2 else ""
+            # si el nuevo registro tiene RFC y el existente no, actualizar la fila existente
+            if rfc_norm and not _norm(rfc_exist):
+                nuevos = [
+                    _prefer_non_empty(nombre_in, vals[0]),
+                    _prefer_non_empty(fecha_nac_in, vals[1]),
+                    _prefer_non_empty(rfc_in, vals[2]),
+                    _prefer_non_empty(curp_in, vals[3]),
+                    _prefer_non_empty(fecha_pub_in, vals[4]),
+                    _prefer_non_empty(acuerdo_in, vals[5]),
+                    _prefer_non_empty(oficio_uif_in, vals[6]),
+                    _prefer_non_empty(oficio_cnbv_in, vals[7]),
+                    _prefer_non_empty(oficio_siara_in, vals[8]),
+                    _prefer_non_empty(anio_in, vals[9]),
+                    _prefer_non_empty(tipo_acc_in, vals[10]),
+                    _prefer_non_empty(expediente_in, vals[11]),
+                ]
+                treeview.item(row_id, values=nuevos)
+                return
+            else:
+                # existente por nombre (y no se puede mejorar) -> ignorar nuevo
+                return
+
+    # si no se encontró nada, insertar nueva fila
+    treeview.insert("", tk.END, values=fila)
+
+
+def exportar_csv():
+    if not treeview.get_children():
+        messagebox.showwarning("Atención", "No hay datos para exportar")
+        return
+
+    ruta = filedialog.asksaveasfilename(
+        defaultextension=".csv",
+        filetypes=[("CSV", "*.csv")],
+        title="Guardar como"
+    )
+    if not ruta:
+        return
+
+    columnas = [treeview.heading(col)["text"] for col in treeview["columns"]]
+    with open(ruta, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(columnas)
+        for row_id in treeview.get_children():
+            writer.writerow(treeview.item(row_id)["values"])
+
+    messagebox.showinfo("Éxito", f"Datos exportados a {ruta}")
+
+
+# --- Doble clic para eliminar fila (mantener) ---
+def eliminar_fila(event):
+    item = treeview.identify_row(event.y)
+    if item:
+        nombre = treeview.item(item)["values"][0]
+        if messagebox.askyesno("Eliminar", f"¿Deseas eliminar a {nombre}?"):
+            treeview.delete(item)
+
+# --- Doble clic para eliminar fila (mantener) ---
+def limpiar_pantalla():
+    if messagebox.askyesno("Eliminar", f"¿Deseas limpiar toda la pantalla?"):
+        for i in treeview.get_children():
+            treeview.delete(i)
+
+
+def exportar_excel():
+    if not treeview.get_children():
+        messagebox.showwarning("Atención", "No hay datos para exportar")
+        return
+
+    ruta = filedialog.asksaveasfilename(
+        defaultextension=".xlsx",
+        filetypes=[("Excel", "*.xlsx")],
+        title="Guardar como"
+    )
+    if not ruta:
+        return
+
+    columnas = [treeview.heading(col)["text"] for col in treeview["columns"]]
+    datos = []
+    for row_id in treeview.get_children():
+        datos.append(treeview.item(row_id)["values"])
+
+    df = pd.DataFrame(datos, columns=columnas)
+    try:
+        df.to_excel(ruta, index=False)
+        messagebox.showinfo("Éxito", f"Datos exportados a {ruta}")
+    except Exception as e:
+        messagebox.showerror("Error", f"No se pudo exportar a Excel: {e}")
+
+
+
+# --- Interfaz ---
+root = tk.Tk()
+root.title("Clasificador de XMLs")
+root.geometry("1200x500")
+
+frame_btn = tk.Frame(root)
+frame_btn.pack(fill=tk.X, pady=5)
+
+btn_cargar = tk.Button(frame_btn, text="Subir XML(s)", command=cargar_archivos)
+btn_cargar.pack(side=tk.LEFT, padx=10)
+
+btn_exportar = tk.Button(frame_btn, text="Exportar a CSV", command=exportar_csv)
+btn_exportar.pack(side=tk.LEFT, padx=10)
+
+btn_exportar_excel = tk.Button(frame_btn, text="Exportar a Excel", command=exportar_excel)
+btn_exportar_excel.pack(side=tk.LEFT, padx=10)
+
+btn_limpiar = tk.Button(frame_btn, text="Limpiar pantalla", command=limpiar_pantalla)
+btn_limpiar.pack(side=tk.RIGHT, padx=10)
+
+columnas = [
+    "Nombre", "F.Nacimiento", "RFC", "CURP",
+    "F.Publicación", "Acuerdo", "Oficio UIF", "Oficio CNBV",
+    "Oficio SIARA", "Año LPB", "Acción", "Expediente CNBV"
+]
+
+treeview = ttk.Treeview(root, columns=columnas, show="headings", selectmode="browse")
+for col in columnas:
+    treeview.heading(col, text=col)
+    treeview.column(col, width=60, minwidth=60, stretch=False)
+
+treeview.pack(fill=tk.BOTH, expand=True)
+
+treeview.bind("<Double-1>", eliminar_fila)
+
+root.mainloop()

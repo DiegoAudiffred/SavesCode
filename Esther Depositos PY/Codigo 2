@@ -1,0 +1,50 @@
+import pandas as pd
+from openpyxl import load_workbook
+from openpyxl.drawing.image import Image
+import shutil
+import datetime
+
+txt_file = "Layout_SolicitudDeRecursos2250321.txt"
+excel_original = "Desembolso.xlsx"
+logo_path = "logo.png"  # Nombre del archivo de la imagen
+
+fecha_actual = datetime.datetime.now().strftime("%Y%m%d")
+excel_copia = f"Desembolso_{fecha_actual}.xlsx"
+
+shutil.copy(excel_original, excel_copia)  # Copia el archivo original
+
+df = pd.read_csv(txt_file, header=None, dtype=str).head(10)
+
+columnas_excel = ["A", "B", "C", "D", "E", "F", "H", "I"]
+fila_inicio = 13
+
+wb = load_workbook(excel_copia)
+ws = wb.active
+
+# Insertar los datos
+for i, col in enumerate(columnas_excel):
+    for j, value in enumerate(df[i]):
+        cell = ws[f"{col}{fila_inicio + j}"]
+        if col == "D" and value.replace(".", "", 1).isdigit():
+            cell.value = float(value)  
+        else:
+            cell.value = str(value)
+        ws[f"G{fila_inicio + j}"] = "TF"
+
+# Sumar la columna D
+suma_columna_D = sum(
+    ws[f"D{fila}"].value for fila in range(fila_inicio, fila_inicio + 10) 
+    if isinstance(ws[f"D{fila}"].value, (int, float))
+)
+
+ws["D23"] = suma_columna_D
+
+# Insertar la imagen si existe
+try:
+    img = Image(logo_path)
+    ws.add_image(img, "A1")  # Inserta el logo en la celda A1
+except FileNotFoundError:
+    print("⚠️ No se encontró el archivo de la imagen, se omitió la inserción.")
+
+wb.save(excel_copia)
+print(f"✅ Datos insertados y logo agregado en {excel_copia}")

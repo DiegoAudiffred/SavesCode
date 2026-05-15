@@ -1,0 +1,284 @@
+import os
+import tkinter as tk
+from tkinter import ttk, messagebox
+from docx import Document
+from num2words import num2words
+from datetime import datetime
+import subprocess
+import re
+from copy import deepcopy
+
+ruta_base = r"\\192.168.0.96\Servidor$$\XML\LayoutCartaMandato"
+
+# ---------------- utilidades ----------------
+def listar_archivos():
+    if not os.path.exists(ruta_base):
+        return []
+    return [f for f in os.listdir(ruta_base)
+            if f.lower().endswith(".txt") and f.startswith("LayoutCarta")]
+
+def mostrar_contenido():
+    sel = combo_archivos.get()
+    if not sel:
+        messagebox.showwarning("Aviso", "Selecciona un archivo.")
+        return
+    path = os.path.join(ruta_base, sel)
+    with open(path, "r", encoding="utf-8") as f:
+        data = f.read()
+    text_box.delete("1.0", tk.END)
+    text_box.insert(tk.END, data)
+
+def parse_number(s):
+    if s is None:
+        raise ValueError("vacío")
+    s = s.strip()
+    if s == "":
+        raise ValueError("vacío")
+    s = re.sub(r"[^\d,.\-]", "", s)
+    if "." in s and "," in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        # si hay exactamente 1 coma y 2 dígitos después -> coma decimal
+        if s.count(",") == 1 and len(s.split(",")[1]) == 2:
+            s = s.replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    try:
+        return float(s)
+    except Exception:
+        raise ValueError(f"No se pudo parsear número '{s}'")
+
+def formato_numero_en_US(n):
+    try:
+        return f"{n:,.2f}"
+    except:
+        return str(n)
+
+def num_a_texto_entero(n):
+    try:
+        entero = int(abs(int(n)))
+        texto = num2words(entero, lang="es")
+        return texto.upper()
+    except:
+        return str(n).upper()
+
+def formato_fecha(fecha_txt):
+    try:
+        fecha = datetime.strptime(fecha_txt, "%d/%m/%y")
+        meses = ["enero","febrero","marzo","abril","mayo","junio","julio",
+                 "agosto","septiembre","octubre","noviembre","diciembre"]
+        return f"{fecha.day} de {meses[fecha.month-1]} de {fecha.year}"
+    except:
+        return fecha_txt
+
+# ---------------- reemplazo seguro en párrafo ----------------
+def replace_in_paragraph(paragraph, replacements):
+    text = paragraph.text
+    if not any(k in text for k in replacements.keys()):
+        return
+    # ordenado por longitud para evitar colisiones ('{D1}' vs '{D10}')
+    keys_sorted = sorted(replacements.keys(), key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, keys_sorted)))
+    segments = []
+    last = 0
+    for m in pattern.finditer(text):
+        start, end = m.span()
+        if start > last:
+            segments.append((text[last:start], False))
+        key = m.group(0)
+        val = replacements.get(key, "")
+        segments.append((val, True))
+        last = end
+    if last < len(text):
+        segments.append((text[last:], False))
+    # limpiar párrafo
+    paragraph.text = ""
+    # añadir runs con bold solo para valores reemplazados
+    for seg_text, seg_bold in segments:
+        if seg_text == "":
+            continue
+        r = paragraph.add_run(seg_text)
+        r.bold = seg_bold
+
+def replace_in_doc(doc, replacements):
+    for p in doc.paragraphs:
+        replace_in_paragraph(p, replacements)
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                for p in cell.paragraphs:
+                    replace_in_paragraph(p, replacements)
+    # headers/footers (si la plantilla tiene marcadores ahí)
+    try:
+        for section in doc.sections:
+            header = section.header
+            for p in header.paragraphs:
+                replace_in_paragraph(p, replacements)
+            footer = section.footer
+            for p in footer.paragraphs:
+                replace_in_paragraph(p, replacements)
+    except Exception:
+        pass
+
+# ---------------- copiar plantilla (deepcopy del body) ----------------
+def copy_doc_from_template(template_doc):
+    new_doc = Document()
+    # vaciar body por defecto
+    for child in new_doc.element.body[:]:
+        new_doc.element.body.remove(child)
+    # copiar cuerpo del template
+    for child in template_doc.element.body:
+        new_doc.element.body.append(deepcopy(child))
+    return new_doc
+
+# ---------------- generación principal ----------------
+def pegar_en_word():
+    sel = combo_archivos.get()
+    if not sel:
+        messagebox.showwarning("Aviso", "Selecciona un archivo.")
+        return
+
+    path_txt = os.path.join(ruta_base, sel)
+    with open(path_txt, "r", encoding="utf-8") as f:
+        line = f.readline().strip()
+    campos = line.split(",")
+    # aceptamos al menos 20 valores en el TXT; si hay más se ignoran
+    if len(campos) < 20:
+        messagebox.showerror("Error", "El archivo no contiene los 20 valores esperados.")
+        return
+
+    # cargar Z1..Z20
+    valores = {f"Z{i+1}": campos[i].strip() for i in range(20)}
+
+    # NOTA: Z7 ya no se usa según indicación. Z3 y Z4 pueden venir vacías.
+    # Formateos globales (si desea mantenerlos)
+    # si Z6 existe se intenta formatear para usos generales
+    try:
+        num_Z6 = parse_number(valores.get("Z6",""))
+        valores["Z6"] = formato_numero_en_US(num_Z6)
+        valores["Z10"] = num_a_texto_entero(num_Z6)
+    except Exception:
+        valores["Z10"] = valores.get("Z10", "")
+
+    # fecha Z8
+    valores["Z8"] = formato_fecha(valores.get("Z8", ""))
+
+    # construir lista de socios únicos a partir de Z11..Z60 (grupos de 3)
+    socios = []
+    seen = set()
+    for i in range(11, 61, 3):
+        key_s = f"Z{i}"
+        key_m = f"Z{i+1}"
+        key_inv = f"Z{i+2}"
+        socio_val = valores.get(key_s, "").strip()
+        monto_val = valores.get(key_m, "").strip()
+        inv_val = valores.get(key_inv, "").strip()
+        if socio_val == "" and monto_val == "" and inv_val == "":
+            continue
+        if socio_val in seen:
+            continue
+        seen.add(socio_val)
+        # formatear monto si es numérico
+        monto_form = monto_val
+        try:
+            mnum = parse_number(monto_val)
+            monto_form = formato_numero_en_US(mnum)
+        except Exception:
+            monto_form = monto_val
+        socios.append({
+            "socio": socio_val,
+            "monto": monto_form,
+            "inversion": inv_val
+        })
+
+    # frecuencia -> D61 (pero la guardamos también en Z61)
+    frecuencia = combo_frecuencia.get()
+    valores["Z61"] = frecuencia
+
+    # cargar plantilla
+    doc_path = os.path.join(ruta_base, "LayoutCarta.docx")
+    if not os.path.exists(doc_path):
+        messagebox.showerror("Error", "No se encontró LayoutCarta.docx en la ruta.")
+        return
+    template = Document(doc_path)
+
+    # documento final vacío
+    doc_final = Document()
+    for child in doc_final.element.body[:]:
+        doc_final.element.body.remove(child)
+
+    # función para preparar reemplazos globales por página
+    def preparar_reemplazos_globales():
+        repl = {}
+        # mapear D1..D20 <- Z1..Z20 por si el template usa otros Dk
+        for k in range(1, 21):
+            repl[f"{{D{k}}}"] = valores.get(f"Z{k}", "")
+        # frecuencia D61
+        repl["{D61}"] = frecuencia
+        return repl
+
+    if not socios:
+        # una sola copia sin socios detectados
+        temp = copy_doc_from_template(template)
+        reemplazos = preparar_reemplazos_globales()
+        replace_in_doc(temp, reemplazos)
+        for child in temp.element.body:
+            doc_final.element.body.append(deepcopy(child))
+    else:
+        for idx, s in enumerate(socios):
+            temp = copy_doc_from_template(template)
+            reemplazos = preparar_reemplazos_globales()
+            # sobrescribir los marcadores D4, D7, D11 con los valores del socio actual
+            reemplazos["{D4}"] = s["socio"]
+            reemplazos["{D7}"] = s["monto"]
+            reemplazos["{D11}"] = s["inversion"]
+            replace_in_doc(temp, reemplazos)
+            if idx > 0:
+                doc_final.add_page_break()
+            for child in temp.element.body:
+                doc_final.element.body.append(deepcopy(child))
+
+    # guardar y abrir
+    nuevo_nombre = sel.replace(".txt", ".docx")
+    salida = os.path.join(ruta_base, nuevo_nombre)
+    doc_final.save(salida)
+
+    messagebox.showinfo("Completado", f"Archivo Word generado: {os.path.basename(salida)}")
+    try:
+        os.startfile(salida)
+    except Exception:
+        subprocess.Popen(["start", "", salida], shell=True)
+
+# ---------------- UI ----------------
+root = tk.Tk()
+root.title("LayoutCartaMandato")
+root.geometry("950x600")
+
+frame = ttk.Frame(root, padding=10)
+frame.pack(fill="both", expand=True)
+
+ttk.Label(frame, text="Selecciona archivo:").pack(anchor="w")
+archivos = listar_archivos()
+combo_archivos = ttk.Combobox(frame, values=archivos, width=100)
+combo_archivos.pack(fill="x", pady=5)
+
+ttk.Label(frame, text="Frecuencia (D61):").pack(anchor="w", pady=(10, 0))
+combo_frecuencia = ttk.Combobox(
+    frame,
+    values=["Mensual", "Bimestral", "Trimestral", "Cuatrimestral", "Semestral", "Anual"],
+    state="readonly",
+    width=30
+)
+combo_frecuencia.set("Mensual")
+combo_frecuencia.pack(pady=5)
+
+ttk.Button(frame, text="Ver contenido", command=mostrar_contenido).pack(pady=5)
+ttk.Button(frame, text="Generar Word", command=pegar_en_word).pack(pady=5)
+
+text_box = tk.Text(frame, wrap="word", height=22)
+text_box.pack(fill="both", expand=True, pady=5)
+
+root.mainloop()
